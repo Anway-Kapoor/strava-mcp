@@ -1,0 +1,314 @@
+import os
+import sys
+import webbrowser
+import urllib.parse
+from http.server import HTTPServer, BaseHTTPRequestHandler
+import threading
+import time
+import requests
+from typing import Optional
+
+current_dir = os.path.dirname(os.path.abspath(__file__))
+project_dir = os.path.dirname(current_dir)
+if current_dir not in sys.path:
+    sys.path.insert(0, current_dir)
+
+class OAuthCallbackHandler(BaseHTTPRequestHandler):
+    
+    
+    def do_GET(self):
+        
+        if self.path.startswith('/?'):
+            query_params = urllib.parse.parse_qs(self.path[2:])
+            
+            if 'code' in query_params:
+                self.server.auth_code = query_params['code'][0]
+                if 'scope' in query_params:
+                    self.server.scope = query_params['scope'][0]
+                
+                self.send_response(200)
+                self.send_header('Content-type', 'text/html')
+                self.end_headers()
+                
+                success_html = .format(getattr(self.server, 'scope', 'Unknown'))
+                
+                self.wfile.write(success_html.encode())
+                
+            elif 'error' in query_params:
+                error = query_params['error'][0]
+                self.server.auth_error = error
+                
+                self.send_response(400)
+                self.send_header('Content-type', 'text/html')
+                self.end_headers()
+                
+                error_html = .format(error)
+                
+                self.wfile.write(error_html.encode())
+        else:
+            self.send_response(404)
+            self.end_headers()
+    
+    def log_message(self, format, *args):
+        
+        pass
+
+class StravaOAuthSetup:
+    
+    
+    def __init__(self):
+        self.client_id = None
+        self.client_secret = None
+        self.callback_port = 8080
+        self.callback_url = f"http://localhost:{self.callback_port}"
+        self.scope = "read,activity:read_all,activity:write,profile:read_all"
+        
+    def load_env_variables(self):
+        
+        env_path = os.path.join(project_dir, '.env')
+        
+        if os.path.exists(env_path):
+            print(f"[FILE] Loading existing .env file from {env_path}")
+            with open(env_path, 'r') as f:
+                for line in f:
+                    line = line.strip()
+                    if line and '=' in line and not line.startswith('#'):
+                        key, value = line.split('=', 1)
+                        os.environ[key.strip()] = value.strip()
+        
+        self.client_id = os.getenv('STRAVA_CLIENT_ID')
+        self.client_secret = os.getenv('STRAVA_CLIENT_SECRET')
+        
+        return self.client_id and self.client_secret
+    
+    def get_client_credentials(self):
+        
+        print("\n[AUTH] Strava Application Credentials")
+        print("=" * 40)
+        
+        if not self.client_id:
+            print("\n1. Go to https://developers.strava.com/")
+            print("2. Click 'Create & Manage Your App'")
+            print("3. Fill in your application details")
+            print(f"4. Set Authorization Callback Domain to: localhost")
+            print(f"5. Set Authorization Callback URL to: {self.callback_url}")
+            print()
+            
+            self.client_id = input("Enter your Strava Client ID: ").strip()
+            self.client_secret = input("Enter your Strava Client Secret: ").strip()
+        else:
+            print(f"[OK] Using existing Client ID: {self.client_id}")
+            
+        if not self.client_id or not self.client_secret:
+            print("[ERROR] Client ID and Secret are required!")
+            return False
+            
+        return True
+    
+    def start_callback_server(self) -> tuple:
+        
+        try:
+            server = HTTPServer(('localhost', self.callback_port), OAuthCallbackHandler)
+            server.auth_code = None
+            server.auth_error = None
+            server.scope = None
+            
+            server_thread = threading.Thread(target=server.serve_forever)
+            server_thread.daemon = True
+            server_thread.start()
+            
+            print(f"[WEB] Started callback server on {self.callback_url}")
+            return server, server_thread
+            
+        except Exception as e:
+            print(f"[ERROR] Failed to start callback server: {e}")
+            print("[TIP] Try using a different port or check if port 8080 is already in use")
+            return None, None
+    
+    def build_auth_url(self) -> str:
+        
+        params = {
+            'client_id': self.client_id,
+            'response_type': 'code',
+            'redirect_uri': self.callback_url,
+            'approval_prompt': 'force',  # Force re-authorization for fresh tokens
+            'scope': self.scope
+        }
+        
+        base_url = "https://www.strava.com/oauth/authorize"
+        auth_url = f"{base_url}?{urllib.parse.urlencode(params)}"
+        
+        return auth_url
+    
+    def exchange_code_for_tokens(self, auth_code: str) -> Optional[dict]:
+        
+        print("\n[REFRESH] Exchanging authorization code for tokens...")
+        
+        token_url = "https://www.strava.com/oauth/token"
+        data = {
+            'client_id': self.client_id,
+            'client_secret': self.client_secret,
+            'code': auth_code,
+            'grant_type': 'authorization_code'
+        }
+        
+        try:
+            response = requests.post(token_url, data=data)
+            response.raise_for_status()
+            
+            tokens = response.json()
+            
+            print("[OK] Successfully obtained tokens!")
+            print(f"   Access Token: {tokens['access_token'][:10]}...")
+            print(f"   Refresh Token: {tokens['refresh_token'][:10]}...")
+            print(f"   Expires At: {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(tokens['expires_at']))}")
+            
+            return tokens
+            
+        except requests.exceptions.RequestException as e:
+            print(f"[ERROR] Failed to exchange code for tokens: {e}")
+            if hasattr(e.response, 'json'):
+                try:
+                    error_details = e.response.json()
+                    print(f"   Error details: {error_details}")
+                except:
+                    pass
+            return None
+    
+    def save_tokens_to_env(self, tokens: dict):
+        
+        env_path = os.path.join(project_dir, '.env')
+        
+        existing_vars = {}
+        if os.path.exists(env_path):
+            with open(env_path, 'r') as f:
+                for line in f:
+                    line = line.strip()
+                    if line and '=' in line and not line.startswith('#'):
+                        key, value = line.split('=', 1)
+                        existing_vars[key.strip()] = value.strip()
+        
+        existing_vars.update({
+            'STRAVA_CLIENT_ID': self.client_id,
+            'STRAVA_CLIENT_SECRET': self.client_secret,
+            'STRAVA_REFRESH_TOKEN': tokens['refresh_token'],
+            'STRAVA_ACCESS_TOKEN': tokens['access_token'],
+            'STRAVA_TOKEN_EXPIRES_AT': str(tokens['expires_at'])
+        })
+        
+        with open(env_path, 'w') as f:
+            f.write("# Strava MCP Server Configuration\n")
+            f.write("# Generated automatically by oauth_setup.py\n\n")
+            
+            for key, value in existing_vars.items():
+                f.write(f"{key}={value}\n")
+        
+        print(f"[SAVE] Saved tokens to {env_path}")
+        print("[OK] OAuth setup complete!")
+    
+    def test_token(self, access_token: str):
+        
+        print("\n[TEST] Testing access token...")
+        
+        headers = {'Authorization': f'Bearer {access_token}'}
+        
+        try:
+            response = requests.get('https://www.strava.com/api/v3/athlete', headers=headers)
+            response.raise_for_status()
+            
+            athlete = response.json()
+            print(f"[OK] Token test successful!")
+            print(f"   Authenticated as: {athlete.get('firstname', '')} {athlete.get('lastname', '')}")
+            print(f"   Athlete ID: {athlete.get('id')}")
+            
+            return True
+            
+        except requests.exceptions.RequestException as e:
+            print(f"[ERROR] Token test failed: {e}")
+            return False
+    
+    def run_setup(self):
+        
+        print("[START] Strava MCP Server - OAuth Setup")
+        print("=" * 50)
+        
+        if not self.load_env_variables():
+            if not self.get_client_credentials():
+                return False
+        
+        server, server_thread = self.start_callback_server()
+        if not server:
+            return False
+        
+        auth_url = self.build_auth_url()
+        print(f"\n[WEB] Opening browser for Strava authorization...")
+        print(f"   URL: {auth_url}")
+        print(f"   Requested scopes: {self.scope}")
+        print("\n[WAIT] Waiting for authorization... (check your browser)")
+        
+        try:
+            webbrowser.open(auth_url)
+        except Exception as e:
+            print(f"[ERROR] Could not open browser automatically: {e}")
+            print(f"Please manually open: {auth_url}")
+        
+        timeout = 300  # 5 minutes
+        start_time = time.time()
+        
+        while time.time() - start_time < timeout:
+            if server.auth_code:
+                break
+            elif server.auth_error:
+                print(f"[ERROR] Authorization failed: {server.auth_error}")
+                server.shutdown()
+                return False
+            
+            time.sleep(1)
+        
+        server.shutdown()
+        
+        if not server.auth_code:
+            print("[TIME] Authorization timed out. Please try again.")
+            return False
+        
+        tokens = self.exchange_code_for_tokens(server.auth_code)
+        if not tokens:
+            return False
+        
+        if not self.test_token(tokens['access_token']):
+            print("[WARNING]  Warning: Token test failed, but continuing with setup...")
+        
+        self.save_tokens_to_env(tokens)
+        
+        print("\n Setup Complete!")
+        print("=" * 30)
+        print("Your Strava MCP Server is now ready to use!")
+        print("The server will automatically refresh tokens as needed.")
+        print()
+        print("Next steps:")
+        print("1. Run: python -m mcp_server")
+        print("2. Configure your MCP client to use this server")
+        
+        return True
+
+def main():
+    
+    try:
+        setup = StravaOAuthSetup()
+        success = setup.run_setup()
+        
+        if not success:
+            print("\n[ERROR] OAuth setup failed. Please check the errors above and try again.")
+            sys.exit(1)
+            
+    except KeyboardInterrupt:
+        print("\n\n[STOP]  Setup cancelled by user.")
+        sys.exit(1)
+    except Exception as e:
+        print(f"\n[ERROR] Unexpected error during setup: {e}")
+        import traceback
+        traceback.print_exc()
+        sys.exit(1)
+
+if __name__ == "__main__":
+    main()
