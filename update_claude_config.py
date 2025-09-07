@@ -1,6 +1,9 @@
 """
 Claude Desktop Config Token Updater
 Automatically updates Strava tokens in Claude Desktop configuration file
+
+NOTE: For new setups, consider using setup_complete.py instead.
+This script is primarily for token refresh scenarios.
 """
 
 import json
@@ -77,6 +80,38 @@ class ClaudeConfigUpdater:
             print(f"[ERROR] Error saving config: {e}")
             return False
     
+    def load_env_credentials(self) -> bool:
+        """Load credentials from .env file"""
+        env_path = Path(__file__).parent / '.env'
+        
+        if not env_path.exists():
+            print(f"[ERROR] .env file not found at {env_path}")
+            return False
+        
+        try:
+            with open(env_path, 'r') as f:
+                for line in f:
+                    line = line.strip()
+                    if line and '=' in line and not line.startswith('#'):
+                        key, value = line.split('=', 1)
+                        if key.strip() == 'STRAVA_CLIENT_ID':
+                            self.client_id = value.strip()
+                        elif key.strip() == 'STRAVA_CLIENT_SECRET':
+                            self.client_secret = value.strip()
+                        elif key.strip() == 'STRAVA_REFRESH_TOKEN':
+                            self.refresh_token = value.strip()
+            
+            if not all([self.client_id, self.client_secret, self.refresh_token]):
+                print("[ERROR] Missing required credentials in .env file")
+                return False
+                
+            print("[OK] Loaded credentials from .env file")
+            return True
+            
+        except Exception as e:
+            print(f"[ERROR] Error reading .env file: {e}")
+            return False
+
     def extract_tokens_from_config(self, config: Dict[Any, Any]) -> bool:
         """Extract current tokens from the config"""
         try:
@@ -151,11 +186,9 @@ class ClaudeConfigUpdater:
             env_vars['STRAVA_REFRESH_TOKEN'] = tokens['refresh_token']
             env_vars['STRAVA_TOKEN_EXPIRES_AT'] = str(tokens['expires_at'])
             
-            # Keep existing client credentials
-            if not env_vars.get('STRAVA_CLIENT_ID'):
-                env_vars['STRAVA_CLIENT_ID'] = self.client_id
-            if not env_vars.get('STRAVA_CLIENT_SECRET'):
-                env_vars['STRAVA_CLIENT_SECRET'] = self.client_secret
+            # Always update client credentials from .env file
+            env_vars['STRAVA_CLIENT_ID'] = self.client_id
+            env_vars['STRAVA_CLIENT_SECRET'] = self.client_secret
             
             print("[OK] Updated config with new tokens")
             return True
@@ -193,8 +226,8 @@ class ClaudeConfigUpdater:
         if not config:
             return False
         
-        # Step 2: Extract current tokens
-        if not self.extract_tokens_from_config(config):
+        # Step 2: Load credentials from .env file
+        if not self.load_env_credentials():
             return False
         
         # Step 3: Refresh tokens from Strava

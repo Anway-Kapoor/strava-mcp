@@ -68,15 +68,29 @@ A comprehensive **Model Context Protocol (MCP)** server that provides full acces
 4. **Set up Strava API credentials**
    - Go to [Strava Developers](https://developers.strava.com/)
    - Create a new application
+   - Set Authorization Callback Domain to: `localhost`
+   - Set Authorization Callback URL to: `http://localhost:8080`
    - Note your `Client ID` and `Client Secret`
 
-5. **Run OAuth setup**
+5. **Complete setup (Recommended - All users)**
    ```bash
-   python -m mcp_server.oauth_setup
+   python setup_complete.py
    ```
-   Follow the browser prompts to authorize the application.
+   This single script will:
+   - Guide you through OAuth setup
+   - Save tokens to `.env` file  
+   - Automatically update your Claude Desktop config
+   
+   **Alternative setups for specific use cases:**
+   ```bash
+   # For server deployments (no Claude Desktop):
+   python -m mcp_server.oauth_setup
+   
+   # For token refresh only (when tokens expire):
+   python update_claude_config.py
+   ```
 
-6. **Configure Claude Desktop**
+6. **Configure Claude Desktop (if not auto-updated)**
    Add to your `claude_desktop_config.json`:
    ```json
    {
@@ -92,8 +106,12 @@ A comprehensive **Model Context Protocol (MCP)** server that provides full acces
 ## 🔧 Usage
 
 ### Manual Token Refresh
-When your tokens expire, refresh them manually:
+When your tokens expire, refresh them:
 ```bash
+# Refresh tokens and update Claude Desktop config
+python update_claude_config.py
+
+# Or just refresh tokens in .env file
 python refresh_tokens.py
 ```
 

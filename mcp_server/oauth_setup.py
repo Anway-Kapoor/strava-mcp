@@ -1,3 +1,11 @@
+"""
+Strava OAuth Setup
+Handles OAuth flow and saves tokens to .env file
+
+NOTE: For new setups, consider using setup_complete.py instead.
+This script is primarily for server deployments or when you only need .env file updates.
+"""
+
 import os
 import sys
 import webbrowser
@@ -30,7 +38,17 @@ class OAuthCallbackHandler(BaseHTTPRequestHandler):
                 self.send_header('Content-type', 'text/html')
                 self.end_headers()
                 
-                success_html = .format(getattr(self.server, 'scope', 'Unknown'))
+                success_html = """
+                <html>
+                <head><title>Strava OAuth Success</title></head>
+                <body>
+                    <h1>✅ Authorization Successful!</h1>
+                    <p>You have successfully authorized the Strava MCP Server.</p>
+                    <p><strong>Scope granted:</strong> {}</p>
+                    <p>You can now close this window and return to your terminal.</p>
+                </body>
+                </html>
+                """.format(getattr(self.server, 'scope', 'Unknown'))
                 
                 self.wfile.write(success_html.encode())
                 
@@ -42,7 +60,17 @@ class OAuthCallbackHandler(BaseHTTPRequestHandler):
                 self.send_header('Content-type', 'text/html')
                 self.end_headers()
                 
-                error_html = .format(error)
+                error_html = """
+                <html>
+                <head><title>Strava OAuth Error</title></head>
+                <body>
+                    <h1>❌ Authorization Failed</h1>
+                    <p>There was an error during authorization:</p>
+                    <p><strong>Error:</strong> {}</p>
+                    <p>Please close this window and try again.</p>
+                </body>
+                </html>
+                """.format(error)
                 
                 self.wfile.write(error_html.encode())
         else:
@@ -206,6 +234,42 @@ class StravaOAuthSetup:
         print(f"[SAVE] Saved tokens to {env_path}")
         print("[OK] OAuth setup complete!")
     
+    def update_claude_config(self, tokens: dict):
+        """Update Claude Desktop config with new tokens"""
+        try:
+            # Import the updater class
+            sys.path.insert(0, project_dir)
+            from update_claude_config import ClaudeConfigUpdater
+            
+            print("\n[CLAUDE] Updating Claude Desktop configuration...")
+            
+            updater = ClaudeConfigUpdater()
+            
+            # Load the existing config
+            config = updater.load_config()
+            if not config:
+                print("[SKIP] Claude Desktop config not found, skipping update")
+                return
+            
+            # Set the credentials in the updater
+            updater.client_id = self.client_id
+            updater.client_secret = self.client_secret
+            updater.refresh_token = tokens['refresh_token']
+            
+            # Update config with tokens
+            if updater.update_config_with_tokens(config, tokens):
+                if updater.save_config(config):
+                    print("[OK] Claude Desktop config updated successfully!")
+                else:
+                    print("[ERROR] Failed to save Claude Desktop config")
+            else:
+                print("[ERROR] Failed to update Claude Desktop config")
+                
+        except ImportError:
+            print("[SKIP] update_claude_config.py not found, skipping Claude Desktop update")
+        except Exception as e:
+            print(f"[WARNING] Could not update Claude Desktop config: {e}")
+    
     def test_token(self, access_token: str):
         
         print("\n[TEST] Testing access token...")
@@ -279,6 +343,9 @@ class StravaOAuthSetup:
             print("[WARNING]  Warning: Token test failed, but continuing with setup...")
         
         self.save_tokens_to_env(tokens)
+        
+        # Also update Claude Desktop config if it exists
+        self.update_claude_config(tokens)
         
         print("\n Setup Complete!")
         print("=" * 30)
